@@ -1,0 +1,23 @@
+[package]
+name = "vantixdelay-obs"
+# Change this number and push to main: once the tests pass, GitHub publishes the release
+# and installed copies update themselves.
+version = "1.0.0"
+edition = "2021"
+license = "GPL-2.0-or-later"
+publish = false
+
+[lib]
+name = "vantixdelay_obs"
+crate-type = ["cdylib"]
+
+[dependencies]
+# The delay itself, the overlay and the look of the windows come from the app.
+vantixdelay = { git = "https://github.com/kl0xzewiakk/VantixDelay", rev = "9394b17cc14ee4e4e907d8e60a4ea203644ad622" }
+windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_System_LibraryLoader", "Win32_UI_WindowsAndMessaging"] }
+
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+strip = true

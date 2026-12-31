@@ -1,0 +1,75 @@
+name: build
+on: [push, pull_request]
+permissions:
+  contents: read
+env:
+  RUSTUP_TOOLCHAIN: 1.101.0-x86_64-pc-windows-gnu
+jobs:
+  install:
+    runs-on: windows-latest
+    strategy:
+      matrix:
+        shell: [powershell, pwsh]
+    defaults:
+      run:
+        shell: ${{ matrix.shell }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: rustup toolchain install $env:RUSTUP_TOOLCHAIN --profile minimal
+        shell: powershell
+      - run: ./build.ps1
+        shell: powershell
+      - name: Install, update over a copy that is in use, and remove
+        env:
+          VANTIXDELAY_UPDATE_URL: http://127.0.0.1:17998/latest
+        run: |
+          $ErrorActionPreference = 'Stop'
+          node tests/zip.js test.zip
+          Start-Process node 'tests/fake-release.js', 'test.zip', '17998' -WindowStyle Hidden
+          foreach ($i in 1..40) { try { Invoke-RestMethod http://127.0.0.1:17998/latest -TimeoutSec 2 | Out-Null; break } catch { Start-Sleep -Milliseconds 250 } }
+          $dll = "$env:ProgramData\obs-studio\plugins\vantixdelay-obs\bin\64bit\vantixdelay-obs.dll"
+          $good = (Get-FileHash dist\vantixdelay-obs\bin\64bit\vantixdelay-obs.dll).Hash
+          Get-Content -Raw install.ps1 | iex
+          if ((Get-FileHash $dll).Hash -ne $good) { throw 'Not installed' }
+          # A loaded DLL is open like this: it cannot be written or deleted at once, but it can be renamed.
+          $use = [IO.File]::Open($dll, 'Open', 'Read', 'Read, Delete')
+          Get-Content -Raw install.ps1 | iex
+          $use.Close()
+          if ((Get-FileHash $dll).Hash -ne $good) { throw 'Not updated' }
+          if (Get-ChildItem "$env:ProgramData\obs-studio\plugins\vantixdelay-obs" -Filter 'download*') { throw 'Left files behind' }
+          $env:VANTIXDELAY_REMOVE = 1
+          Get-Content -Raw install.ps1 | iex
+          if (Test-Path "$env:ProgramData\obs-studio\plugins\vantixdelay-obs") { throw 'Not removed' }
+  # Publishes a release when Cargo.toml has a version that is not released yet.
+  release:
+    needs: install
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: windows-latest
+    permissions:
+      contents: write
+    concurrency: release
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: rustup toolchain install $env:RUSTUP_TOOLCHAIN --profile minimal
+        shell: powershell
+      - shell: pwsh
+        run: |
+          if ((Get-Content -Raw Cargo.toml) -notmatch '(?m)^version = "(\d+\.\d+\.\d+)"') { throw 'No version in Cargo.toml' }
+          $v = $Matches[1]
+          $tags = gh release list --limit 200 --json tagName --jq '.[].tagName'
+          if ($LASTEXITCODE) { throw 'Could not list releases' }
+          if ($tags -contains "v$v") { Write-Host "v$v is already released"; exit 0 }
+          powershell -File build.ps1
+          if ($LASTEXITCODE) { throw 'Build failed' }
+          node tests/zip.js "VantixDelay-OBS-$v-win64.zip"
+          if ($LASTEXITCODE) { throw 'Packing failed' }
+          gh release create "v$v" "VantixDelay-OBS-$v-win64.zip" --target $env:GITHUB_SHA --title "VantixDelay for OBS $v" --generate-notes
+          if ($LASTEXITCODE) { throw 'Release failed' }
